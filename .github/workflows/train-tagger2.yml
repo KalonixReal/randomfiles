@@ -74,6 +74,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Sanitize workspace (never trust repo-shipped checkpoints)
+        run: rm -rf gec-train/checkpoints && mkdir -p gec-train/checkpoints
+
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
