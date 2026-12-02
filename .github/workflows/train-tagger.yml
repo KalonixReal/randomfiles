@@ -1,0 +1,78 @@
+name: train-tagger
+
+# Autonomous GEC tagger training on free GitHub-hosted runners.
+# Public repo -> standard runners are free, no credit card, no quota.
+# Two configs run in parallel as separate jobs:
+#   small-192x4 : proven arch (d192/h6/ff768/l4, 2.9M params), long schedule
+#   big-256x6   : scaled up  (d256/h8/ff1024/l6, 6.1M params)
+# train5.py is fully resumable: each invocation stops cleanly between epochs
+# (--budget seconds) and the next one continues from checkpoints/.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cfg: small-192x4
+            gec_d: 192
+            gec_heads: 6
+            gec_ff: 768
+            gec_layers: 4
+            epochs_a: 40
+            epochs_b: 20
+          - cfg: big-256x6
+            gec_d: 256
+            gec_heads: 8
+            gec_ff: 1024
+            gec_layers: 6
+            epochs_a: 28
+            epochs_b: 12
+    env:
+      GEC_THREADS: 4
+      GEC_D: ${{ matrix.gec_d }}
+      GEC_HEADS: ${{ matrix.gec_heads }}
+      GEC_FF: ${{ matrix.gec_ff }}
+      GEC_LAYERS: ${{ matrix.gec_layers }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Runner specs
+        run: |
+          echo "cores: $(nproc)"
+          free -h
+          df -h / | sed -n '1,2p'
+
+      - name: Install deps
+        run: |
+          pip install --quiet numpy
+          pip install --quiet torch --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple
+          python3 -c "import torch, numpy; print('torch', torch.__version__, '| numpy', numpy.__version__)"
+
+      - name: Train part 1
+        working-directory: gec-train
+        run: python3 train5.py --epochs_a ${{ matrix.epochs_a }} --epochs_b ${{ matrix.epochs_b }} --neg_w 4 --budget 8400 2>&1 | tee train_part1.log
+
+      - name: Train part 2 (continues from checkpoints)
+        working-directory: gec-train
+        run: python3 train5.py --epochs_a ${{ matrix.epochs_a }} --epochs_b ${{ matrix.epochs_b }} --neg_w 4 --budget 6000 2>&1 | tee train_part2.log
+
+      - name: Upload checkpoints and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tr5-${{ matrix.cfg }}
+          path: |
+            gec-train/checkpoints/
+            gec-train/train_part*.log
+          retention-days: 14
+          if-no-files-found: warn
