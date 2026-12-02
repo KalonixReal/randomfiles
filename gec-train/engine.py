@@ -184,7 +184,14 @@ def _title_like(low):
 def load_tagger(model="gru", checkpoint=None):
     ck = torch_load(os.path.join(CKPT, (checkpoint or (model + "_best.pt"))))
     vocab = Vocab(ck["vocab_words"], ck["vocab_edits"])
-    net = GRUTagger(vocab) if model == "gru" else TinyTransformerTagger(vocab)
+    vocab.fallback_map = ck.get("fallback", {})
+    if model == "gru":
+        net = GRUTagger(vocab)
+    else:
+        cfg = ck.get("cfg") or {}
+        kw = {k: cfg[k] for k in ("d", "heads", "ff", "layers", "maxlen",
+                                  "proj_to_d") if k in cfg}
+        net = TinyTransformerTagger(vocab, **kw)
     net.load_state_dict(ck["model"])
     net.eval()
     return net, vocab

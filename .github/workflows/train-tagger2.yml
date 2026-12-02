@@ -1,0 +1,146 @@
+name: train-tagger2
+
+# Autonomous chained training on free GitHub-hosted runners (public repo).
+# Two scaled transformer configs train in parallel:
+#   a16-384x8 : 15.9M params (ships fp16, ~42MB)
+#   b43-512x13: 43.1M params (ships int8, ~57MB) - owns the chain dispatch
+# Each job trains up to ~4.4h in 3 resumable budget chunks (train5.py stops
+# cleanly between epochs), saves checkpoints to the actions cache, then the
+# b43 leg re-dispatches this workflow (GITHUB_TOKEN may trigger
+# workflow_dispatch) until training prints DONE or chain_left reaches 0.
+
+on:
+  workflow_dispatch:
+    inputs:
+      chain_left:
+        description: 'remaining chain hops (decremented per dispatch)'
+        default: '5'
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: train-tagger2
+  cancel-in-progress: false
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cfg: a16-384x8
+            gec_d: 384
+            gec_heads: 12
+            gec_ff: 1536
+            gec_layers: 8
+            gec_lr_a: 5e-4
+            gec_lr_b: 1.2e-4
+            gec_warmup: 800
+            gec_aug: 2
+            gec_est_epoch: 800
+            epochs_a: 30
+            epochs_b: 14
+          - cfg: b43-512x13
+            gec_d: 512
+            gec_heads: 8
+            gec_ff: 2048
+            gec_layers: 13
+            gec_lr_a: 3.5e-4
+            gec_lr_b: 8e-5
+            gec_warmup: 1000
+            gec_aug: 1
+            gec_est_epoch: 1600
+            epochs_a: 26
+            epochs_b: 10
+    env:
+      GEC_THREADS: 4
+      GEC_PROJ_D: 1
+      GEC_EMA: 0.999
+      GEC_LS: 0.02
+      GEC_BF16: auto
+      GEC_D: ${{ matrix.gec_d }}
+      GEC_HEADS: ${{ matrix.gec_heads }}
+      GEC_FF: ${{ matrix.gec_ff }}
+      GEC_LAYERS: ${{ matrix.gec_layers }}
+      GEC_LR_A: ${{ matrix.gec_lr_a }}
+      GEC_LR_B: ${{ matrix.gec_lr_b }}
+      GEC_WARMUP: ${{ matrix.gec_warmup }}
+      GEC_AUG: ${{ matrix.gec_aug }}
+      GEC_EST_EPOCH: ${{ matrix.gec_est_epoch }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Runner specs
+        run: |
+          echo "cores: $(nproc)"
+          free -h | sed -n '1,2p'
+          grep -o 'avx512_bf16\|avx2\|amx' /proc/cpuinfo | sort -u || true
+
+      - name: Install deps
+        run: |
+          pip install --quiet numpy
+          pip install --quiet torch --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple
+          python3 -c "import torch, numpy; print('torch', torch.__version__, '| numpy', numpy.__version__)"
+
+      - name: Restore checkpoints cache
+        uses: actions/cache@v4
+        with:
+          path: gec-train/checkpoints
+          key: gec-${{ matrix.cfg }}-${{ github.run_id }}
+          restore-keys: |
+            gec-${{ matrix.cfg }}-
+
+      - name: Train chunk 1
+        working-directory: gec-train
+        run: set -o pipefail && python3 -u train5.py --epochs_a ${{ matrix.epochs_a }} --epochs_b ${{ matrix.epochs_b }} --neg_w 4 --budget 5400 2>&1 | tee -a train_run.log
+
+      - name: Train chunk 2 (resumes from checkpoints)
+        working-directory: gec-train
+        run: set -o pipefail && python3 -u train5.py --epochs_a ${{ matrix.epochs_a }} --epochs_b ${{ matrix.epochs_b }} --neg_w 4 --budget 5400 2>&1 | tee -a train_run.log
+
+      - name: Train chunk 3 (resumes from checkpoints)
+        working-directory: gec-train
+        run: set -o pipefail && python3 -u train5.py --epochs_a ${{ matrix.epochs_a }} --epochs_b ${{ matrix.epochs_b }} --neg_w 4 --budget 5000 2>&1 | tee -a train_run.log
+
+      - name: Done?
+        id: done
+        if: always()
+        working-directory: gec-train
+        run: |
+          if grep -q "^DONE" train_run.log 2>/dev/null; then
+            echo "finished=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "finished=0" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload checkpoints
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tr5-${{ matrix.cfg }}-run${{ github.run_number }}
+          path: |
+            gec-train/checkpoints/
+            gec-train/train_run.log
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Chain next hop
+        if: always() && matrix.cfg == 'b43-512x13' && steps.done.outputs.finished != '1' && fromJSON(inputs.chain_left) > 0
+        run: |
+          LEFT=$(( ${{ inputs.chain_left }} - 1 ))
+          echo "chain: dispatching next hop (chain_left=$LEFT)"
+          CODE=$(curl -s -o /tmp/resp.json -w "%{http_code}" -X POST \
+            -H "Authorization: token ${{ secrets.GITHUB_TOKEN }}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/train-tagger2.yml/dispatches" \
+            -d "{\"ref\":\"main\",\"inputs\":{\"chain_left\":\"$LEFT\"}}")
+          echo "dispatch HTTP $CODE (204 = started)"
+          if [ "$CODE" != "204" ]; then echo "dispatch failed:"; cat /tmp/resp.json; fi

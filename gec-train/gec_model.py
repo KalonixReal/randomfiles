@@ -297,13 +297,13 @@ def shape_flags(tok):
 
 
 class FeatureEncoder(nn.Module):
-    def __init__(self, vocab):
+    def __init__(self, vocab, proj_dim=96):
         super().__init__()
         self.vocab = vocab
         self.word_emb = nn.Embedding(vocab.n_words + 4, WORD_EMB, padding_idx=0)
         self.hash_suf = nn.Embedding(4096, HASH_EMB)
         self.hash_pre = nn.Embedding(4096, HASH_EMB)
-        self.proj = nn.Linear(FEAT_DIM, 96)
+        self.proj = nn.Linear(FEAT_DIM, proj_dim)
 
     def forward(self, feats, lengths):
         # feats: list of lists of (wid, hsuf, hpre) -> padded tensor [B, T]
@@ -351,12 +351,16 @@ class GRUTagger(nn.Module):
 class TinyTransformerTagger(nn.Module):
     """Candidate B: 2-layer transformer encoder tagger."""
 
-    def __init__(self, vocab, d=96, heads=3, ff=384, layers=2, maxlen=64):
+    def __init__(self, vocab, d=96, heads=3, ff=384, layers=2, maxlen=64,
+                 proj_to_d=False):
+        """proj_to_d=True: encoder projects straight to d (no 96-dim bottleneck,
+        used by scaled models). Legacy checkpoints (tr4/tr5 <= v9.7.4) use
+        proj_to_d=False + up-projection and still load."""
         super().__init__()
         self.vocab = vocab
         self.cfg = {"d": d, "heads": heads, "ff": ff, "layers": layers,
-                    "maxlen": maxlen}
-        self.enc = FeatureEncoder(vocab)
+                    "maxlen": maxlen, "proj_to_d": proj_to_d}
+        self.enc = FeatureEncoder(vocab, proj_dim=d if proj_to_d else 96)
         self.pos = nn.Embedding(maxlen, d)
         layer = nn.TransformerEncoderLayer(d, heads, ff, dropout=0.25,
                                            batch_first=True, norm_first=True,
@@ -364,8 +368,10 @@ class TinyTransformerTagger(nn.Module):
         self.tr = nn.TransformerEncoder(layer, layers)
         self.drop = nn.Dropout(0.3)
         self.out = nn.Linear(d, len(vocab.edit2id))
-        # FeatureEncoder projects to 96; up-project when d != 96.
-        self.up = nn.Identity() if d == 96 else nn.Linear(96, d)
+        # Legacy path (proj_to_d=False, d != 96) up-projects from the encoder's
+        # fixed 96-dim output; new path is bottleneck-free.
+        self.up = (nn.Identity() if (d == 96 or proj_to_d)
+                   else nn.Linear(96, d))
 
     def forward(self, feats, toks, lengths):
         self.enc._toks = toks
