@@ -1,9 +1,11 @@
 # Notepad Grammar Engine 94 v3 — delivery (build v9.7.5)
 
-- **`grammar-engine-v9.7.4-complete.zip`** — the complete v9.7.4 take-away
-  (405 files, 445 MB, hash-verified in `BUNDLE_MANIFEST.json`; updated
-  Dec 2026 with the free-scale tagger measurement below). Also on GitHub:
-  https://github.com/KalonixReal/randomfiles/releases/tag/v9.7.4-bundle
+- **`grammar-engine-v9.7.5-complete.zip`** — the complete v9.7.5 take-away
+  (406 files, 449 MB, hash-verified in `BUNDLE_MANIFEST.json`; v9.7.4
+  content + rules-2.12 and the v9.7.5 HTML). On GitHub:
+  https://github.com/KalonixReal/randomfiles/releases/tag/v9.7.5-bundle
+  (the v9.7.4 bundle remains at
+  https://github.com/KalonixReal/randomfiles/releases/tag/v9.7.4-bundle)
 - **`notepad-v9.7.5-grammar.html`** — the single-file offline Notepad build
   (v9.7.4 + rules-2.12: the wh-question false-positive class reported in
   the wild is fixed — "What happens if it is late?" no longer suggests
